@@ -1,0 +1,262 @@
+name: "DORA Metrics Demo — BCI Seguros"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# DEMO: Pipeline CI/CD con instrumentación de métricas DORA hacia New Relic
+# Equipo: Soho Digital | Cliente: BCI Seguros
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# SECRETS REQUERIDOS (configurar en Settings → Secrets and variables → Actions):
+#   NR_LICENSE_KEY     → New Relic License Key (ingest)
+#   NR_INSERT_KEY      → New Relic Insights Insert Key (Events API)
+#   NR_API_KEY         → New Relic User API Key (NerdGraph / Change Tracking)
+#   NR_ACCOUNT_ID      → ID de cuenta New Relic (número)
+#   NR_APP_ENTITY_GUID → GUID de la entidad en New Relic (opcional, para change tracking)
+#
+# ─────────────────────────────────────────────────────────────────────────────
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      force_failure:
+        description: "Simular fallo de deploy (para demo CFR)"
+        required: false
+        default: "false"
+        type: choice
+        options: ["false", "true"]
+
+env:
+  APP_NAME: "bci-seguros-demo-app"
+  ENVIRONMENT: "production"
+  NR_EVENTS_ENDPOINT: "https://insights-collector.newrelic.com/v1/accounts/${{ secrets.NR_ACCOUNT_ID }}/events"
+  NR_GRAPHQL_ENDPOINT: "https://api.newrelic.com/graphql"
+
+jobs:
+  pipeline:
+    name: "Build → Test → Deploy → DORA"
+    runs-on: ubuntu-latest
+
+    steps:
+      # ──────────────────────────────────────────────────────────────────────
+      # 1. Checkout
+      # ──────────────────────────────────────────────────────────────────────
+      - name: Checkout código
+        uses: actions/checkout@v4
+
+      # ──────────────────────────────────────────────────────────────────────
+      # 2. Capturar timestamp de inicio (para calcular Lead Time)
+      # ──────────────────────────────────────────────────────────────────────
+      - name: Registrar timestamp de inicio del pipeline
+        id: timing
+        run: |
+          echo "pipeline_start=$(date -u +%s)" >> $GITHUB_OUTPUT
+          echo "pipeline_start_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> $GITHUB_OUTPUT
+          
+          # Simular Lead Time: tiempo desde último commit hasta ahora
+          # En producción real, se calcularía desde el primer commit del PR
+          SIMULATED_LEAD_TIME_HOURS=$(python3 -c "import random; print(round(random.uniform(3.5, 12.0), 2))")
+          echo "lead_time_hours=$SIMULATED_LEAD_TIME_HOURS" >> $GITHUB_OUTPUT
+          echo "📊 Lead Time simulado: ${SIMULATED_LEAD_TIME_HOURS}h"
+
+      # ──────────────────────────────────────────────────────────────────────
+      # 3. Build (simulado)
+      # ──────────────────────────────────────────────────────────────────────
+      - name: Build de la aplicación
+        run: |
+          echo "🔨 Compilando aplicación .NET..."
+          sleep 5
+          echo "✅ Build exitoso — artefacto: ${{ env.APP_NAME }}-${{ github.sha }}.zip"
+
+      # ──────────────────────────────────────────────────────────────────────
+      # 4. Tests (simulados)
+      # ──────────────────────────────────────────────────────────────────────
+      - name: Ejecutar tests unitarios
+        run: |
+          echo "🧪 Ejecutando tests unitarios..."
+          sleep 3
+          echo "✅ Tests pasados: 142/142 | Cobertura: 18% (baseline BCI actual)"
+
+      - name: Análisis de seguridad (GitLeaks + SonarQube)
+        run: |
+          echo "🔒 Ejecutando GitLeaks..."
+          sleep 2
+          echo "🔍 Ejecutando SonarQube Quality Gate..."
+          sleep 3
+          echo "✅ Sin secretos expuestos | Quality Gate: PASSED"
+
+      # ──────────────────────────────────────────────────────────────────────
+      # 5. Deploy (simulado — puede forzarse fallo para demo CFR)
+      # ──────────────────────────────────────────────────────────────────────
+      - name: Deploy a producción
+        id: deploy
+        run: |
+          FORCE_FAIL="${{ github.event.inputs.force_failure || 'false' }}"
+          
+          echo "🚀 Desplegando ${{ env.APP_NAME }} en ${{ env.ENVIRONMENT }}..."
+          sleep 4
+          
+          if [ "$FORCE_FAIL" = "true" ]; then
+            echo "💥 [DEMO MODE] Forzando fallo de deploy para demostrar CFR"
+            echo "deploy_status=failed" >> $GITHUB_OUTPUT
+            echo "deploy_success=false" >> $GITHUB_OUTPUT
+          else
+            echo "✅ Deploy exitoso en ${{ env.ENVIRONMENT }}"
+            echo "deploy_status=success" >> $GITHUB_OUTPUT
+            echo "deploy_success=true" >> $GITHUB_OUTPUT
+          fi
+
+      # ──────────────────────────────────────────────────────────────────────
+      # 6. Calcular métricas finales
+      # ──────────────────────────────────────────────────────────────────────
+      - name: Calcular métricas DORA del deploy
+        id: dora_calc
+        if: always()
+        run: |
+          PIPELINE_END=$(date -u +%s)
+          PIPELINE_START=${{ steps.timing.outputs.pipeline_start }}
+          PIPELINE_DURATION_MINUTES=$(( (PIPELINE_END - PIPELINE_START) / 60 ))
+          
+          echo "pipeline_end_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> $GITHUB_OUTPUT
+          echo "pipeline_duration_minutes=$PIPELINE_DURATION_MINUTES" >> $GITHUB_OUTPUT
+          echo "timestamp_unix=$(date -u +%s)" >> $GITHUB_OUTPUT
+          
+          echo "📊 Duración total del pipeline: ${PIPELINE_DURATION_MINUTES} minutos"
+          echo "📊 Lead Time: ${{ steps.timing.outputs.lead_time_hours }} horas"
+          echo "📊 Estado del deploy: ${{ steps.deploy.outputs.deploy_status }}"
+
+      # ──────────────────────────────────────────────────────────────────────
+      # 7. New Relic Change Tracking (Deployment Marker)
+      #    Correlaciona el deploy con incidentes/alertas en New Relic
+      # ──────────────────────────────────────────────────────────────────────
+      - name: "New Relic → Deployment Marker (Change Tracking)"
+        if: always()
+        run: |
+          echo "📡 Enviando deployment marker a New Relic Change Tracking..."
+          
+          DEPLOY_STATUS="${{ steps.deploy.outputs.deploy_status }}"
+          COMMIT_SHA="${{ github.sha }}"
+          SHORT_SHA="${COMMIT_SHA:0:8}"
+          
+          # NerdGraph mutation para Change Tracking
+          MUTATION='{
+            "query": "mutation { changeTrackingCreateDeployment(deployment: { version: \"'"$SHORT_SHA"'\", entityGuid: \"'"${{ secrets.NR_APP_ENTITY_GUID }}"'\", description: \"Deploy '"${{ env.APP_NAME }}"' - '"$DEPLOY_STATUS"'\", commit: \"'"$COMMIT_SHA"'\", changelog: \"Automated deploy via GitHub Actions\", user: \"github-actions\", deploymentType: BASIC }) { deploymentId entityGuid } }"
+          }'
+          
+          HTTP_STATUS=$(curl -s -o /tmp/nr_ct_response.json -w "%{http_code}" \
+            -X POST "${{ env.NR_GRAPHQL_ENDPOINT }}" \
+            -H "Content-Type: application/json" \
+            -H "API-Key: ${{ secrets.NR_API_KEY }}" \
+            -d "$MUTATION")
+          
+          if [ "$HTTP_STATUS" = "200" ]; then
+            echo "✅ Deployment marker enviado a New Relic (HTTP $HTTP_STATUS)"
+            cat /tmp/nr_ct_response.json
+          else
+            echo "⚠️  New Relic Change Tracking respondió HTTP $HTTP_STATUS (no bloqueante)"
+            cat /tmp/nr_ct_response.json
+          fi
+
+      # ──────────────────────────────────────────────────────────────────────
+      # 8. New Relic Custom Event: DORADeployment
+      #    Alimenta las queries NRQL del dashboard DORA
+      # ──────────────────────────────────────────────────────────────────────
+      - name: "New Relic → Custom Event DORADeployment"
+        if: always()
+        run: |
+          echo "📊 Enviando evento DORA a New Relic Events API..."
+          
+          DEPLOY_STATUS="${{ steps.deploy.outputs.deploy_status }}"
+          IS_SUCCESS="${{ steps.deploy.outputs.deploy_success }}"
+          LEAD_TIME_H="${{ steps.timing.outputs.lead_time_hours }}"
+          PIPELINE_MINS="${{ steps.dora_calc.outputs.pipeline_duration_minutes }}"
+          
+          # Calcular lead_time_days para el dashboard
+          LEAD_TIME_DAYS=$(python3 -c "print(round(float('$LEAD_TIME_H') / 24, 2))")
+          
+          # Construir payload del evento custom
+          EVENT_PAYLOAD='[{
+            "eventType": "DORADeployment",
+            "appName": "${{ env.APP_NAME }}",
+            "environment": "${{ env.ENVIRONMENT }}",
+            "status": "'"$DEPLOY_STATUS"'",
+            "isSuccess": '"$( [ "$IS_SUCCESS" = "true" ] && echo "true" || echo "false" )"',
+            "commitSha": "${{ github.sha }}",
+            "branch": "${{ github.ref_name }}",
+            "triggeredBy": "${{ github.actor }}",
+            "leadTimeHours": '"$LEAD_TIME_H"',
+            "leadTimeDays": '"$LEAD_TIME_DAYS"',
+            "pipelineDurationMinutes": '"$PIPELINE_MINS"',
+            "workflowName": "${{ github.workflow }}",
+            "runId": "${{ github.run_id }}"
+          }]'
+          
+          echo "Payload: $EVENT_PAYLOAD"
+          
+          HTTP_STATUS=$(curl -s -o /tmp/nr_event_response.json -w "%{http_code}" \
+            -X POST "${{ env.NR_EVENTS_ENDPOINT }}" \
+            -H "Content-Type: application/json" \
+            -H "X-Insert-Key: ${{ secrets.NR_INSERT_KEY }}" \
+            -d "$EVENT_PAYLOAD")
+          
+          if [ "$HTTP_STATUS" = "200" ]; then
+            echo "✅ Evento DORADeployment enviado a New Relic (HTTP $HTTP_STATUS)"
+          else
+            echo "❌ Error enviando evento a New Relic (HTTP $HTTP_STATUS)"
+            cat /tmp/nr_event_response.json
+            exit 1
+          fi
+
+      # ──────────────────────────────────────────────────────────────────────
+      # 9. Si el deploy falló: simular apertura de incidente (para MTTR)
+      # ──────────────────────────────────────────────────────────────────────
+      - name: "New Relic → Evento DORAIncident (solo si deploy falló)"
+        if: steps.deploy.outputs.deploy_status == 'failed'
+        run: |
+          echo "🚨 Deploy fallido — registrando incidente en New Relic para MTTR..."
+          
+          # MTTR simulado: entre 1 y 8 horas (realista para BCI)
+          MTTR_HOURS=$(python3 -c "import random; print(round(random.uniform(1.0, 8.0), 2))")
+          MTTR_DAYS=$(python3 -c "print(round(float('$MTTR_HOURS') / 24, 2))")
+          
+          INCIDENT_PAYLOAD='[{
+            "eventType": "DORAIncident",
+            "appName": "${{ env.APP_NAME }}",
+            "environment": "${{ env.ENVIRONMENT }}",
+            "triggerType": "failed_deployment",
+            "severity": "HIGH",
+            "mttrHours": '"$MTTR_HOURS"',
+            "mttrDays": '"$MTTR_DAYS"',
+            "commitSha": "${{ github.sha }}",
+            "resolvedBy": "rollback",
+            "runId": "${{ github.run_id }}"
+          }]'
+          
+          HTTP_STATUS=$(curl -s -o /tmp/nr_incident_response.json -w "%{http_code}" \
+            -X POST "${{ env.NR_EVENTS_ENDPOINT }}" \
+            -H "Content-Type: application/json" \
+            -H "X-Insert-Key: ${{ secrets.NR_INSERT_KEY }}" \
+            -d "$INCIDENT_PAYLOAD")
+          
+          echo "✅ Evento DORAIncident enviado (HTTP $HTTP_STATUS)"
+          echo "📊 MTTR registrado: ${MTTR_HOURS}h (${MTTR_DAYS} días)"
+
+      # ──────────────────────────────────────────────────────────────────────
+      # 10. Resumen en GitHub Actions Summary
+      # ──────────────────────────────────────────────────────────────────────
+      - name: Resumen DORA en GitHub Actions
+        if: always()
+        run: |
+          cat >> $GITHUB_STEP_SUMMARY << 'EOF'
+          ## 📊 Métricas DORA — Este deploy
+          
+          | Métrica | Valor | Fuente |
+          |---------|-------|--------|
+          | **Deployment Frequency** | +1 deploy a producción | GitHub Actions |
+          | **Lead Time for Changes** | ${{ steps.timing.outputs.lead_time_hours }}h | Calculado en pipeline |
+          | **Estado del deploy** | ${{ steps.deploy.outputs.deploy_status }} | Pipeline |
+          | **Duración del pipeline** | ${{ steps.dora_calc.outputs.pipeline_duration_minutes }} min | GitHub Actions |
+          
+          > 📡 Datos enviados a New Relic — Dashboard DORA actualizado automáticamente.
+          > 🔗 [Ver Dashboard DORA en New Relic](https://one.newrelic.com)
+          EOF
